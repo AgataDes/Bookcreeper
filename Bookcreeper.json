@@ -1,0 +1,382 @@
+{
+  "name": "Bookcreeper",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1392,
+        -64
+      ],
+      "id": "06468144-f7ca-478e-a92e-982926ca9666",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "model": "llama3.2-vision:latest",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        -512,
+        112
+      ],
+      "id": "1c123017-22c5-40dd-93c8-183f640c28fb",
+      "name": "Ollama Chat Model",
+      "credentials": {
+        "ollamaApi": {
+          "id": "",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "guildId": {
+          "__rl": true,
+          "value": "YOUR_DISCORD_GUILD_ID",
+          "mode": "list",
+          "cachedResultName": "YOUR_SERVER_NAME",
+          "cachedResultUrl": ""
+        },
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_DISCORD_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "ogólny",
+          "cachedResultUrl": ""
+        },
+        "limit": 1,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        -1184,
+        -64
+      ],
+      "id": "bbbaaa68-d237-471d-a5bc-55e261ef3746",
+      "name": "Fetch Discord Messages",
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "discordBotApi": {
+          "id": "",
+          "name": "Discord Bot account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "75ed4411-44f6-4277-a0e1-3154d2af1f00",
+              "leftValue": "={{ $json.attachments }}",
+              "rightValue": "",
+              "operator": {
+                "type": "array",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        -992,
+        -64
+      ],
+      "id": "0c247a74-069c-4d88-891e-798d8a57375c",
+      "name": "Check for Attachments"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.attachments[0].url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -784,
+        -64
+      ],
+      "id": "67f9b1b2-d8fc-4020-a9b4-48f330fc9251",
+      "name": "Download Receipt Image"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=„Jesteś systemem OCR. Wyciągnij dane z obrazka.\n\nInstrukcje specjalne:\n\n    Ignoruj formy płatności (Gotówka, Karta), podpisy (Kierownik, Kasjer) i NIP-y.\n\n    Lista produktów ma zawierać TYLKO faktyczne towary.\n\n    Odpowiedz WYŁĄCZNIE surowym JSONem.\n\nStruktura:\n{\n\"sklep\": \"nazwa\",\n\"data\": \"RRRR-MM-DD\",\n\"suma\": 0.00,\n\"produkty\": [{\"nazwa\": \"\", \"cena\": 0.00}]\n}”",
+        "hasOutputParser": true,
+        "options": {
+          "passthroughBinaryImages": true
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -512,
+        -64
+      ],
+      "id": "27603eec-dfe9-43d4-a965-37780f7d5e0e",
+      "name": "Vision OCR Analyst"
+    },
+    {
+      "parameters": {
+        "jsCode": "const outputText = $json.text || $json.output || $json.raw || \"\";\n\ntry {\n  let jsonString = \"\";\n  const markdownMatch = outputText.match(/```json\\s*([\\s\\S]*?)\\s*```/);\n  \n  if (markdownMatch) {\n    jsonString = markdownMatch[1];\n  } else {\n    const allBlocks = outputText.match(/\\{[\\s\\S]*?\\}/g);\n    if (allBlocks) {\n      jsonString = allBlocks[allBlocks.length - 1];\n    }\n  }\n\n  if (jsonString) {\n    let cleanJson = jsonString.replace(/(\\d+),(\\d+)/g, '$1.$2');\n    let data = JSON.parse(cleanJson);\n    \n    // 1. Naprawa daty\n    if (data.data && typeof data.data === 'string' && data.data.includes('.')) {\n      const parts = data.data.split('.');\n      if (parts.length === 3) {\n        let year = parts[2].trim();\n        if (year.length === 2) year = '20' + year;\n        data.data = `${year}-${parts[1].trim().padStart(2, '0')}-${parts[0].trim().padStart(2, '0')}`;\n      }\n    }\n    \n    // 2. Naprawa produktów - zamiana listy na czytelny tekst\n    if (data.produkty && Array.isArray(data.produkty)) {\n      data.produkty = data.produkty.map(p => p.nazwa + \" (\" + p.cena + \" zł)\").join(\", \");\n    }\n    \n    return data;\n  }\n\n  return { error: \"Brak JSON\" };\n} catch (e) {\n  return { error: \"Blad\", message: e.message };\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -144,
+        -64
+      ],
+      "id": "812dde6e-9198-4084-ad32-7b1ce7327b54",
+      "name": "Sanitize & Format JSON"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Paragony",
+          "cachedResultUrl": ""
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Arkusz1",
+          "cachedResultUrl": ""
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "sklep",
+              "displayName": "sklep",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "data",
+              "displayName": "data",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "suma",
+              "displayName": "suma",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "produkty",
+              "displayName": "produkty",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        48,
+        -64
+      ],
+      "id": "8c6f36f0-941a-4b11-b44e-24f376cd327b",
+      "name": "Export to Expense Tracker",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Data Ingestion\n* Monitors a specific Discord channel for new messages.\n\n* Filters out any messages that do not contain image attachments to prevent workflow errors.\n\n*  Fetches the raw binary image from Discord's CDN, preparing it for AI analysis.",
+        "height": 544,
+        "width": 592,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1232,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "44ec5995-c1f7-491e-871b-1df622a68c66",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "## Vision AI\nPerforms local OCR using Llama 3.2 Vision via Ollama to extract shop name, date, and items without sending data to the cloud.",
+        "height": 544,
+        "width": 368,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -608,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "2223e953-e076-4bdb-af63-0a3b68e73712",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "## Formatting & Storage\nSanitizes JSON data (dates/currencies) via JavaScript and appends the final formatted entry to Google Sheets.",
+        "height": 544,
+        "width": 416,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -208,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "e4f3059c-48ed-4423-a311-21f76b252758",
+      "name": "Sticky Note2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Fetch Discord Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Vision OCR Analyst",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Discord Messages": {
+      "main": [
+        [
+          {
+            "node": "Check for Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check for Attachments": {
+      "main": [
+        [
+          {
+            "node": "Download Receipt Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Receipt Image": {
+      "main": [
+        [
+          {
+            "node": "Vision OCR Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vision OCR Analyst": {
+      "main": [
+        [
+          {
+            "node": "Sanitize & Format JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize & Format JSON": {
+      "main": [
+        [
+          {
+            "node": "Export to Expense Tracker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": ""
+  },
+  "id": "",
+  "tags": []
+}
